@@ -11,7 +11,8 @@ This folder contains the HTTP API layer for Hermes Relay, handling request routi
 
 ## Structure
 
-- `routes.py` - Main API route handlers (health checks, future chat/image endpoints)
+- `routes.py` - System route handlers (health checks, `/v1/models` endpoint)
+- `routes_chat.py` - Chat completion endpoint (`/v1/chat/completions`)
 - `deps.py` - FastAPI dependencies (database sessions, API key verification)
 
 ## How It Works
@@ -31,10 +32,15 @@ This folder contains the HTTP API layer for Hermes Relay, handling request routi
    - Routes are registered in `app/main.py`
    - Uses Pydantic schemas from `app/models/` for request/response validation
    - Delegates to `app/persistence/` for database operations
-   - Will integrate with `app/engines/` for model inference (future phases)
+   - Integrates with `app/engines/` for model inference via GPU Slot Manager
+
+## Current Endpoints (Phase 1)
+
+- `GET /health` - Health check endpoint
+- `GET /v1/models` - List available models (OpenAI-compatible)
+- `POST /v1/chat/completions` - Chat completion requests (OpenAI-compatible, supports streaming)
 
 ## Future Endpoints
 
-- `/v1/chat/completions` - Chat completion requests
-- `/v1/images/generations` - Image generation requests
+- `POST /v1/images/generations` - Image generation requests (Phase 2)
 

@@ -8,8 +8,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import deps
-from app.api.routes import router
+from app.api.routes import router, v1_router
+from app.api.routes_chat import router as chat_router
 from app.config import settings
+from app.engines import engine_registry, gpu_slot_manager
+from app.engines.manager import EngineRegistry, GPUSlotManager
+from app.engines.vllm import VLLMEngine
 from app.logging import setup_logging
 from app.persistence.db import close_db, init_db
 
@@ -44,12 +48,65 @@ async def lifespan(app: FastAPI):
                 # Don't raise - allow app to start even if DB init fails
                 # Health endpoint will show degraded status
 
+    # Initialize engine registry and GPU slot manager
+    try:
+        import app.engines
+        app.engines.engine_registry = EngineRegistry()
+        app.engines.gpu_slot_manager = GPUSlotManager(app.engines.engine_registry)
+        logger.info("Engine registry and GPU slot manager initialized")
+
+        # Register engines from model registry
+        for model_name, spec in settings.model_registry.items():
+            try:
+                if spec.engine_type == "chat":
+                    # Create vLLM engine for chat models
+                    # Use explicit port if set, otherwise use base_port + offset
+                    port = spec.port if spec.port is not None else (settings.engine.vllm_base_port + spec.port_offset)
+                    engine = VLLMEngine(
+                        engine_id=spec.engine_id,
+                        model_path=spec.model_path,
+                        port=port,
+                        host=settings.engine.vllm_host,
+                        tokenizer_mode=spec.tokenizer_mode,
+                        config_format=spec.config_format,
+                        load_format=spec.load_format,
+                    )
+                    app.engines.engine_registry.register(engine)
+                    logger.info(f"Registered engine: {spec.engine_id} for model: {model_name}")
+            except Exception as e:
+                logger.error(f"Failed to register engine for model {model_name}: {e}", exc_info=True)
+                # Continue with other engines
+    except Exception as e:
+        logger.error(f"Failed to initialize engine registry: {e}", exc_info=True)
+        # Still set up basic structures to prevent None errors
+        import app.engines
+        if app.engines.engine_registry is None:
+            app.engines.engine_registry = EngineRegistry()
+        if app.engines.gpu_slot_manager is None:
+            app.engines.gpu_slot_manager = GPUSlotManager(app.engines.engine_registry)
+
     logger.info(f"API server starting on {settings.api.host}:{settings.api.port}")
 
     yield
 
     # Shutdown
     logger.info("Shutting down Hermes Relay API...")
+    
+    # Stop all engines
+    import app.engines
+    if app.engines.engine_registry:
+        try:
+            await app.engines.engine_registry.stop_all()
+        except Exception as e:
+            logger.error(f"Error stopping engines: {e}")
+    
+    # Stop active engine in GPU slot manager
+    if app.engines.gpu_slot_manager:
+        try:
+            await app.engines.gpu_slot_manager.stop_active()
+        except Exception as e:
+            logger.error(f"Error stopping active engine: {e}")
+    
     try:
         await close_db()
     except Exception as e:
@@ -107,9 +164,10 @@ async def request_logging_middleware(request, call_next):
 
 # Register routes
 app.include_router(router, tags=["system"])
+app.include_router(v1_router, prefix="/v1", tags=["models"])
+app.include_router(chat_router, prefix="/v1", tags=["chat"])
 
 # Future routes will be registered here:
-# app.include_router(chat_router, prefix="/v1", tags=["chat"])
 # app.include_router(image_router, prefix="/v1", tags=["images"])
 
 

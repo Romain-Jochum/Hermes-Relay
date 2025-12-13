@@ -55,7 +55,7 @@ This folder contains the database layer for PostgreSQL, including SQLAlchemy mod
 - Used by `app/api/deps.py` for database session injection
 - Called by `app/api/routes.py` for data operations
 - Used by `app/cli/main.py` for admin operations
-- Will be used by `app/engines/` for logging events (future phases)
+- Used by `app/engines/manager.py` for logging engine lifecycle events
 
 ## Design Principles
 

@@ -15,6 +15,7 @@ dependencies = [
     "typer>=0.9.0",
     "python-dotenv>=1.0.0",
     "huggingface-hub>=0.19.0",
+    "vllm>=0.6.0",
 ]
 
 [project.optional-dependencies]

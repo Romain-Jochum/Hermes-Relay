@@ -3,7 +3,7 @@ services:
     image: postgres:16-alpine
     container_name: hermes-postgres
     env_file:
-      - ../.env.local
+      - ../.env
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-hermes}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
@@ -28,7 +28,7 @@ services:
       postgres:
         condition: service_healthy
     env_file:
-      - ../.env.local
+      - ../.env
     ports:
       - "4000:4000"
     environment:
@@ -37,7 +37,7 @@ services:
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-hermes}
     volumes:
       - ../models:/app/models
-      - ../.env.local:/app/.env.local:ro
+      - ../.env:/app/.env:ro
     # GPU support - requires nvidia-container-toolkit on the host
     # Run: ./docker/setup-nvidia-docker.sh (as root or with sudo)
     deploy:

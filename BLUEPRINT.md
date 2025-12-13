@@ -97,7 +97,7 @@ On each API request, the system:
 
 3. **EXECUTE**
 
-   * Forwards request to the chosen engine’s **local HTTP endpoint** (llama.cpp server, vLLM-Omni server, etc.).
+   * Forwards request to the chosen engine's **local HTTP endpoint** (vLLM server, vLLM-Omni server, etc.).
    * Waits for response, handling timeouts / retries.
 
 4. **DELIVER**
@@ -236,11 +236,12 @@ On each API request, the system:
 #### Engines
 
 * **LLMs (chat)**
-	* Model: `Ministral-3-8B-Instruct-2512-Q8_0.gguf`
-	* Runtime: `llama.cpp` server (via `llama-cpp-python` OpenAI-compatible HTTP server).
+	* Models: `Ministral-3-8B-Instruct-2512` (FP8), `RnJ-1-Instruct-FP8`
+	* Runtime: `vLLM` server (OpenAI-compatible HTTP server).
 	* Input type: text chat (JSON messages).
 	* Structured outputs:
 		* For now, plain text responses; we keep the door open to structured outputs later (e.g. JSON mode) but not required in MVP.
+	* Streaming: Supports Server-Sent Events (SSE) for real-time response streaming.
 
 * **Image generation**
 	* Model: `Tongyi-MAI/Z-Image-Turbo`
@@ -266,7 +267,7 @@ On each API request, the system:
 
 **Performance & Velocity Focus:**
 * **Primary objective:** Serve model inference as fast as possible — minimize overhead, optimize hot paths.
-* Engine architecture designed for **extensibility**: Adding new models (vLLM, llama.cpp, or custom engines) should require minimal code changes.
+* Engine architecture designed for **extensibility**: Adding new models (vLLM or custom engines) should require minimal code changes.
 * Clear abstraction boundaries (`Engine` base classes) enable swapping implementations without touching routing logic.
 * Engine-specific optimizations (model-specific batching, caching) can be added per-engine without affecting others.
 
@@ -286,7 +287,7 @@ We adapt the 3-stage idea to a **request-driven API**.
 	- Triggered as soon as we know which engine we need:
 		- Ask **GPU Slot Manager**: `ensure_active(engine_id)`.
 		- Stop old engine process if different.
-		- Start the correct one (llama.cpp or vLLM-Omni).
+		- Start the correct one (vLLM or vLLM-Omni).
 		- Optional small health-check loop until ready.
 	* Forward request to engine’s **local HTTP endpoint**.
     * Wait for response.
@@ -388,10 +389,10 @@ We adapt the 3-stage idea to a **request-driven API**.
   -  Docker + docker-compose:
     * Service 1: `api` (FastAPI app, CUDA 13.0 base image).
     * Service 2: `postgres` (PostgreSQL database for presets, API keys, admin logging).
-    * Service 3: `llama` (llama.cpp server) — optional if launched via subprocess instead of separate container.
+    * Service 3: `vllm` (vLLM server) — optional if launched via subprocess instead of separate container.
     * Service 4: `vllm-omni` (vLLM-Omni server) — optional, same note.
   * For **leanest MVP**, we can:
-    * Have **API + Postgres containers**, and use **subprocess** to launch `llama` and `vllm-omni` binaries from within the API container.
+    * Have **API + Postgres containers**, and use **subprocess** to launch `vllm` and `vllm-omni` binaries from within the API container.
     * This matches the GPU Slot Manager design nicely and keeps GPU management simple.
 * Scheduler:
 
@@ -478,8 +479,8 @@ app/
   engines/
     __init__.py
     base.py             # Engine abstract base classes: Engine, ChatEngine, ImageEngine
-    llama_ministral.py  # LlamaCppMinistralEngine
-    vllm-omni.py        # for ZImageTurboEngine
+    vllm.py             # VLLMEngine (generic vLLM implementation for chat models)
+    vllm-omni.py        # for ZImageTurboEngine (future)
     manager.py          # EngineRegistry & GPU Slot Manager
 
   models/
@@ -509,7 +510,7 @@ Rationale:
 * **api/** focuses on HTTP schemas and request handling.
 * **models/** captures the "public contract" (Pydantic) — crucial for stability.
 * **persistence/** handles PostgreSQL for presets, API keys, and admin logging (no customer data).
-* **engines/** architecture prioritizes **extensibility** — easy to add new models via vLLM, llama.cpp, or custom implementations.
+* **engines/** architecture prioritizes **extensibility** — easy to add new models via vLLM or custom implementations.
 * Everything stays in **one git repo, one monolith**, easy to ship and reason about.
 
 ### 3.6 Core Modules & Responsibilities
@@ -517,7 +518,7 @@ Rationale:
 | Module / Folder      | Responsibility                                                                                                     |
 |----------------------|--------------------------------------------------------------------------------------------------------------------|
 | `app/api/`           | HTTP request handling, routing to appropriate endpoints, API key validation, OpenAI-style response formatting      |
-| `app/engines/`       | Model engine implementations (LLM, image), GPU Slot Manager, engine lifecycle (start/stop/health checks), registry. **Extensible architecture:** Easy to add new models via vLLM, llama.cpp, or custom engines by implementing `Engine` base classes. |
+| `app/engines/`       | Model engine implementations (LLM, image), GPU Slot Manager, engine lifecycle (start/stop/health checks), registry. **Extensible architecture:** Easy to add new models via vLLM or custom engines by implementing `Engine` base classes. |
 | `app/models/`        | Pydantic schemas for request/response validation (chat, image, presets), public API contracts                      |
 | `app/persistence/`   | PostgreSQL via SQLAlchemy: presets storage, API key management, admin/operational logging (engine events, system metrics). No customer request logging — privacy and performance focused. |
 | `app/cli/`           | Admin utilities (health checks, preset management, engine status, testing tools) via Typer                         |
@@ -544,8 +545,8 @@ Rationale:
 │   ├── engines/            # model engines & GPU management
 │   │   ├── __init__.py
 │   │   ├── base.py         # Engine, ChatEngine, ImageEngine base classes
-│   │   ├── llama_ministral.py # LlamaCppMinistralEngine implementation
-│   │   ├── zimage_turbo.py # ZImageTurboEngine implementation
+│   │   ├── vllm.py         # VLLMEngine implementation (generic vLLM for chat models)
+│   │   ├── zimage_turbo.py # ZImageTurboEngine implementation (future)
 │   │   └── manager.py      # EngineRegistry & GPU Slot Manager
 │   │
 │   ├── models/             # Pydantic schemas (API contracts)
@@ -586,10 +587,10 @@ Rationale:
 **Key Design Decisions:**
 
 * **Performance-first architecture:** Every layer optimized for minimal latency — fast validation, efficient routing, optimized engine switching. Hot paths avoid unnecessary DB queries.
-* **Single container approach (MVP):** The `api` container launches engine subprocesses (llama.cpp, vLLM-Omni) internally, simplifying GPU resource management and orchestration.
+* **Single container approach (MVP):** The `api` container launches engine subprocesses (vLLM, vLLM-Omni) internally, simplifying GPU resource management and orchestration.
 * **Layered architecture:** Clear separation between HTTP (`api/`), business logic (`engines/`), data contracts (`models/`), and persistence (`persistence/`).
 * **PostgreSQL from MVP:** Production-ready database for presets, API keys, and admin logging from day one. Core routing logic works without DB, but presets and admin features benefit immediately.
-* **Extensible engine architecture:** `Engine` base classes designed for easy integration of new models (vLLM, llama.cpp, custom). Adding a new engine requires only implementing base classes — routing logic remains unchanged.
+* **Extensible engine architecture:** `Engine` base classes designed for easy integration of new models (vLLM, custom). Adding a new engine requires only implementing base classes — routing logic remains unchanged.
 * **Admin-only logging:** PostgreSQL stores operational data (API keys, engine events, system metrics). Customer request payloads remain in application logs only — privacy and performance focused.
 * **CLI as first-class citizen:** Admin utilities help with debugging, preset management, API key management, and operational tasks without touching code.
 
@@ -610,7 +611,7 @@ Rationale:
 | ORM             | `sqlalchemy`                        | Database models and queries (PostgreSQL from MVP)                 |
 | CLI             | `typer`                             | Type-safe CLI for admin utilities                                 |
 | Logging         | `structlog` (optional)              | Structured logging (or use standard `logging` for MVP)            |
-| LLM runtime     | `llama-cpp-python`                  | Python bindings for llama.cpp server                              |
+| LLM runtime     | `vllm`                              | vLLM server for LLM inference                                     |
 | Image runtime   | `vllm-omni` (or custom)             | vLLM-Omni for diffusion models (may require custom integration)   |
 | Async runtime   | `asyncio` (stdlib)                  | Async/await for concurrent request handling                       |
 | Testing         | `pytest`, `pytest-asyncio`, `httpx` | Unit tests, async tests, API integration tests                    |
@@ -628,7 +629,7 @@ Rationale:
   2. **Option B (native Python, for development):**
      ```bash
      # Start PostgreSQL separately: docker compose up -d postgres
-     # Ensure llama.cpp and vLLM-Omni binaries are available in PATH
+     # Ensure vLLM and vLLM-Omni binaries are available in PATH
      uv sync                    # install dependencies
      uv run app.main            # start FastAPI server via uvicorn
      # Or: uvicorn app.main:app --reload
@@ -693,7 +694,7 @@ For each env:
 
 **Performance & Scalability:**
 - **Performance is paramount:** Every layer (validation, routing, engine switching) optimized for minimal latency. Avoid unnecessary DB queries in hot path, use connection pooling, cache presets in memory.
-- **Engine extensibility:** New models must integrate easily — clear `Engine` interfaces, plugin-style architecture. Adding vLLM or llama.cpp engines should require only implementing base classes.
+- **Engine extensibility:** New models must integrate easily — clear `Engine` interfaces, plugin-style architecture. Adding vLLM engines should require only implementing base classes.
 - **Synchronous blocking:** Long image generation (30-300s) blocks request thread. Mitigation: Acceptable for MVP (single-threaded GPU anyway), but log slow requests, consider async background tasks in future.
 - **No request queuing:** High concurrent load may overwhelm single GPU. Mitigation: Simple in-memory queue or rate limiting middleware, reject with 429 if queue full.
 
@@ -721,4 +722,4 @@ For each env:
 
 **Deliverable:** API server starts, PostgreSQL available (monitored via TablePlus), responds to `/health`, validates API key (from DB or env). Foundation ready for fast, extensible engine integration.
 
-**Note:** Engine architecture (`engines/base.py`) will be designed for easy extension — new models via vLLM, llama.cpp, or custom engines can be added by implementing base classes without touching routing logic.
+**Note:** Engine architecture (`engines/base.py`) is designed for easy extension — new models via vLLM or custom engines can be added by implementing base classes without touching routing logic.
