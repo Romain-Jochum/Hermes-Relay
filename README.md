@@ -1,4 +1,6 @@
-# Hermes Relay
+<div style="text-align: center;">
+# Hermes Relay ⚚
+</div>
 
 ![404 ERROR: Under Construction](./assets/images/under_dev.png)
 
@@ -277,9 +279,9 @@ Configuration is managed via environment variables (see `.env.example`):
 
 ## License
 
-[Your License Here]
+[Free for now I'll have to update]
 
 ## Contributing
 
-[Contributing Guidelines]
+[Contributing Guidelines: XXX]
 
