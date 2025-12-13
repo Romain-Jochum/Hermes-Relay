@@ -1,0 +1,55 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: hermes-postgres
+    env_file:
+      - ../.env.local
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hermes}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: hermes-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ../.env.local
+    ports:
+      - "4000:4000"
+    environment:
+      # Database URL for container (uses 'postgres' as hostname for Docker networking)
+      # Override DATABASE_URL to use service name 'postgres' instead of localhost
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-hermes}
+    volumes:
+      - ../models:/app/models
+      - ../.env.local:/app/.env.local:ro
+    # GPU support - requires nvidia-container-toolkit on the host
+    # Run: ./docker/setup-nvidia-docker.sh (as root or with sudo)
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+    driver: local
+
