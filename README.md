@@ -1,6 +1,4 @@
-<h1 style="text-align: center;">
-# Hermes Relay ⚚
-</h1>
+<h1 style="text-align: center;">Hermes Relay ⚚</h1>
 
 ![404 ERROR: Under Construction](./assets/images/under_dev.png)
 
