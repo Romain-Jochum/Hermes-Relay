@@ -1,53 +1,48 @@
-# OpenWebUI Integration Guide
+# Connecting OpenWebUI to Hermes-Relay
 
-This guide explains how to connect OpenWebUI to Hermes Relay, exposing it via nginx reverse proxy and Cloudflare DNS.
+This guide puts Hermes-Relay behind nginx on a domain whose DNS is managed by Cloudflare, then adds it to OpenWebUI as an OpenAI-compatible connection. The examples use `api.example.com`. Replace it with your own host name.
 
 ## Prerequisites
 
-- Hermes Relay API running and accessible
-- OpenWebUI installed (remote server)
-- nginx installed on the server
-- Cloudflare account with DNS management
-- Domain name configured in Cloudflare
+- Hermes-Relay running (the Docker Compose setup serves it on port 4000)
+- OpenWebUI, on this server or another one
+- nginx on the Hermes-Relay server
+- a domain in a Cloudflare account
 
-## Step 1: Configure Hermes Relay for External Access
+## Step 1: Configure Hermes-Relay
 
-### 1.1 Update Environment Variables
-
-Ensure your `.env` file has the API configured to accept external connections:
+In `.env`:
 
 ```bash
 # API Configuration
 API_HOST=0.0.0.0  # Listen on all interfaces
 API_PORT=4000
-HERMES_API_KEY=your-secret-api-key-here
+HERMES_API_KEY=<HERMES_API_KEY>
 ```
 
-### 1.2 Verify API is Accessible
+`HERMES_API_KEY` is the fallback key. You can also create keys stored in the database with `uv run app/cli/main.py create-api-key <name>`.
 
-Test that the API responds:
+Check that the API answers:
 
 ```bash
 curl http://localhost:4000/health
 ```
 
-## Step 2: Configure nginx Reverse Proxy
+## Step 2: Configure the nginx reverse proxy
 
-### 2.1 Create nginx Configuration
-
-Create a new nginx configuration file for your domain:
+Create a site file:
 
 ```bash
 sudo nano /etc/nginx/sites-available/hermes-relay
 ```
 
-Add the following configuration:
+With this content:
 
 ```nginx
 # HTTP to HTTPS redirect
 server {
     listen 80;
-    server_name api.yourdomain.com;  # Replace with your domain
+    server_name api.example.com;  # Replace with your domain
 
     # Redirect all HTTP to HTTPS
     return 301 https://$server_name$request_uri;
@@ -56,12 +51,12 @@ server {
 # HTTPS server
 server {
     listen 443 ssl http2;
-    server_name api.yourdomain.com;  # Replace with your domain
+    server_name api.example.com;  # Replace with your domain
 
     # SSL certificates (Cloudflare Origin Certificate)
     ssl_certificate /etc/ssl/certs/cloudflare-origin.crt;
     ssl_certificate_key /etc/ssl/private/cloudflare-origin.key;
-    
+
     # SSL configuration
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_ciphers HIGH:!aNULL:!MD5;
@@ -71,7 +66,7 @@ server {
     access_log /var/log/nginx/hermes-relay-access.log;
     error_log /var/log/nginx/hermes-relay-error.log;
 
-    # Increase timeouts for long-running requests (model inference can take time)
+    # Long timeouts: loading a model can take several minutes
     proxy_connect_timeout 600s;
     proxy_send_timeout 600s;
     proxy_read_timeout 600s;
@@ -84,7 +79,7 @@ server {
     location / {
         proxy_pass http://127.0.0.1:4000;
         proxy_http_version 1.1;
-        
+
         # Headers
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -92,11 +87,11 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Port $server_port;
-        
-        # WebSocket support (if needed for streaming)
+
+        # WebSocket headers (not used: the relay streams with server-sent events)
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
-        
+
         # Buffering (disable for streaming)
         proxy_buffering off;
         proxy_cache off;
@@ -110,7 +105,9 @@ server {
 }
 ```
 
-### 2.2 Enable the Configuration
+With `proxy_buffering off`, streamed tokens reach the client as vLLM produces them. The relay also sends `X-Accel-Buffering: no` on streamed responses.
+
+Enable the site:
 
 ```bash
 # Create symbolic link
@@ -123,38 +120,25 @@ sudo nginx -t
 sudo systemctl reload nginx
 ```
 
-## Step 3: Configure Cloudflare DNS
+## Step 3: Configure Cloudflare
 
-### 3.1 Add DNS Record
+### DNS record
 
-1. Log in to your Cloudflare dashboard
-2. Select your domain
-3. Go to **DNS** → **Records**
-4. Click **Add record**
-5. Configure:
-   - **Type**: A
-   - **Name**: `api` (or your preferred subdomain)
-   - **IPv4 address**: Your server's public IP address
-   - **Proxy status**: Enabled (orange cloud) - This routes traffic through Cloudflare
-   - **TTL**: Auto
+In the Cloudflare dashboard, open your domain, go to DNS, then Records, and add a record with these settings:
 
-### 3.2 Configure SSL/TLS
+- type `A`
+- name `api`, or another subdomain
+- your server's public IPv4 address
+- proxy status on (orange cloud), so traffic goes through Cloudflare
+- TTL left on Auto
 
-1. Go to **SSL/TLS** in Cloudflare dashboard
-2. Set **SSL/TLS encryption mode** to **Full (strict)**
-3. This ensures end-to-end encryption
+### TLS mode and origin certificate
 
-### 3.3 Create Origin Certificate (Optional but Recommended)
+Under SSL/TLS, set the encryption mode to Full (strict). In that mode Cloudflare only accepts a certificate it trusts on nginx. The configuration above expects a Cloudflare Origin Certificate:
 
-For better security, use Cloudflare Origin Certificate:
-
-1. Go to **SSL/TLS** → **Origin Server**
-2. Click **Create Certificate**
-3. Configure:
-   - **Hostnames**: `api.yourdomain.com` (or `*.yourdomain.com` for wildcard)
-   - **Validity**: 15 years (default)
-4. Copy the **Origin Certificate** and **Private Key**
-5. Save them on your server:
+1. Go to SSL/TLS, then Origin Server, and click Create Certificate.
+2. Enter the host name (`api.example.com`, or `*.example.com` for a wildcard) and keep the default validity of 15 years.
+3. Copy the certificate and the private key to the server:
 
 ```bash
 # Save certificate
@@ -170,20 +154,19 @@ sudo chmod 600 /etc/ssl/private/cloudflare-origin.key
 sudo chmod 644 /etc/ssl/certs/cloudflare-origin.crt
 ```
 
-Update the nginx configuration to use these certificates (as shown in Step 2.1).
+Cloudflare's proxy returns error 524 when the origin sends no response within its proxy read timeout, 125 seconds by default. The relay sends nothing until the model is loaded, so a request that triggers a model load through the proxy can end with a 524 even though nginx would wait 600 seconds. The load itself continues on the server.
 
-## Step 4: Verify API Endpoints
+## Step 4: Check the endpoints through the proxy
 
-### 4.1 Test /v1/models Endpoint
-
-Before configuring OpenWebUI, verify that the `/v1/models` endpoint is accessible:
+OpenWebUI needs `/v1/models`:
 
 ```bash
-curl https://api.yourdomain.com/v1/models \
-  -H "Authorization: Bearer YOUR_API_KEY"
+curl https://api.example.com/v1/models \
+  -H "Authorization: Bearer $HERMES_API_KEY"
 ```
 
-Expected response:
+Expected response (`created` is the time of the request):
+
 ```json
 {
   "object": "list",
@@ -204,13 +187,11 @@ Expected response:
 }
 ```
 
-### 4.2 Test /v1/chat/completions Endpoint
-
-Verify chat completions work:
+Then a chat completion:
 
 ```bash
-curl https://api.yourdomain.com/v1/chat/completions \
-  -H "Authorization: Bearer YOUR_API_KEY" \
+curl https://api.example.com/v1/chat/completions \
+  -H "Authorization: Bearer $HERMES_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "ministral-3-8b",
@@ -219,38 +200,31 @@ curl https://api.yourdomain.com/v1/chat/completions \
   }'
 ```
 
-## Step 5: Configure OpenWebUI
+## Step 5: Add the connection in OpenWebUI
 
-### 5.1 Add Custom OpenAI-Compatible Endpoint
+1. As an administrator, open Settings, then Admin, then Connections, and find the list of OpenAI API connections.
+2. Add a connection. OpenAI is the right provider type for any OpenAI-compatible server.
+3. Set the URL to your domain followed by `/v1`, without `/models` or `/chat/completions`. OpenWebUI appends those paths itself.
+4. Set the API key to `HERMES_API_KEY` or to a key created with the CLI.
+5. Leave the model list empty so OpenWebUI reads both models from `/v1/models`, or enter `ministral-3-8b` or `rnj-1-instruct` to limit it.
+6. Save, then send a test message.
 
-1. Open OpenWebUI in your browser
-2. Go to **Settings** → **Connections** (or **Models**)
-3. Click **Add Connection** or **Add Model**
-4. Select **OpenAI** or **Custom OpenAI API**
+The URL for the setup in this guide:
 
-### 5.2 Configure Connection
+```text
+https://api.example.com/v1
+```
 
-Fill in the connection details:
+One connection is enough for both models. Choosing the other model in a chat makes the relay swap models on the GPU, which takes several minutes (see [Known issues](#known-issues)).
 
-- **Name**: `Hermes Relay` (or any name you prefer)
-- **API Base URL**: `https://api.yourdomain.com/v1` (your nginx-proxied endpoint)
-  - **Important**: Include the `/v1` prefix, but NOT `/v1/models` or `/v1/chat/completions`
-  - OpenWebUI will automatically append the endpoint paths
-- **API Key**: Your `HERMES_API_KEY` from Hermes Relay `.env` file
-- **Model**: Leave empty (OpenWebUI will fetch available models from `/v1/models`) or specify `ministral-3-8b` or `rnj-1-instruct`
+| Name in OpenWebUI | Model loaded by vLLM |
+|---|---|
+| `ministral-3-8b` | `mistralai/Ministral-3-8B-Instruct-2512` |
+| `rnj-1-instruct` | `Doradus/RnJ-1-Instruct-FP8` |
 
-### 5.3 Test Connection
+## Step 6: Security
 
-1. Save the connection
-2. OpenWebUI should automatically fetch available models from `/v1/models`
-3. Try sending a test message
-4. Check OpenWebUI logs if there are issues
-
-## Step 6: Security Considerations
-
-### 6.1 Firewall Configuration
-
-Ensure your firewall allows traffic:
+### Firewall
 
 ```bash
 # Allow HTTP and HTTPS
@@ -261,30 +235,35 @@ sudo ufw allow 443/tcp
 sudo ufw status
 ```
 
-### 6.2 Rate Limiting (Optional)
+Docker publishes port 4000 on every interface, and its iptables rules bypass ufw. To reach the relay only through nginx, change the port mapping in `docker/docker-compose.yml` to `127.0.0.1:4000:4000`.
 
-Add rate limiting to nginx to prevent abuse:
+### Rate limiting (optional)
+
+The relay has no rate limiting of its own. nginx can add one:
 
 ```nginx
-# Add to nginx configuration, inside the server block
+# In the http context: at the top of the site file, outside any server block
 limit_req_zone $binary_remote_addr zone=hermes_limit:10m rate=10r/s;
 
+# Inside the HTTPS server block
 location / {
     limit_req zone=hermes_limit burst=20 nodelay;
     # ... rest of proxy configuration
 }
 ```
 
-### 6.3 API Key Security
+Behind the Cloudflare proxy, `$binary_remote_addr` is a Cloudflare address, so this limits each Cloudflare edge address rather than each client. Restoring the client address takes the `real_ip_header CF-Connecting-IP` directive and a `set_real_ip_from` line for each Cloudflare range.
 
-- **Never** commit API keys to version control
-- Use strong, randomly generated API keys
-- Rotate API keys periodically
-- Consider using Cloudflare Access for additional authentication layer
+### API keys
 
-### 6.4 IP Restrictions (Optional)
+- Never commit a key to version control.
+- Use long random keys. `create-api-key` generates one and stores only its SHA-256 hash.
+- The CLI cannot revoke a key. To disable one, set `is_active` to false in the `api_keys` table.
+- Cloudflare Access can add a second authentication layer in front of the relay.
 
-If you want to restrict access to specific IPs (e.g., Cloudflare IPs only):
+### IP restrictions (optional)
+
+To accept connections from Cloudflare only, list its ranges in the server block. Take the current list from [Cloudflare's published IP ranges](https://www.cloudflare.com/ips/).
 
 ```nginx
 # Allow only Cloudflare IPs (update this list from Cloudflare)
@@ -294,64 +273,29 @@ allow 103.21.244.0/22;
 deny all;
 ```
 
-## Step 7: Testing
+## Step 7: Troubleshooting
 
-### 7.1 Test API Endpoints
+### 404 on /v1/models
 
-```bash
-# Test via HTTPS
-curl https://api.yourdomain.com/health
+The URL in OpenWebUI must end with `/v1`, not `/v1/models`. Compare a direct request with one through nginx:
 
-# Test with API key
-curl https://api.yourdomain.com/v1/chat/completions \
-  -H "Authorization: Bearer YOUR_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "ministral-3-8b",
-    "messages": [{"role": "user", "content": "Hello"}],
-    "max_tokens": 50
-  }'
-```
-
-### 7.2 Test from OpenWebUI
-
-1. Send a test message in OpenWebUI
-2. Check nginx logs: `sudo tail -f /var/log/nginx/hermes-relay-access.log`
-3. Check Hermes Relay logs: `sudo docker logs hermes-api -f`
-
-## Step 8: Troubleshooting
-
-### Issue: /v1/models Not Found (404)
-
-**Causes:**
-- Endpoint not registered correctly
-- Wrong API Base URL in OpenWebUI
-- nginx routing issue
-
-**Solutions:**
 ```bash
 # Test endpoint directly
-curl https://api.yourdomain.com/v1/models \
-  -H "Authorization: Bearer YOUR_API_KEY"
+curl https://api.example.com/v1/models \
+  -H "Authorization: Bearer $HERMES_API_KEY"
 
 # Check nginx logs
 sudo tail -f /var/log/nginx/hermes-relay-access.log
 
 # Verify endpoint is registered
 curl http://localhost:4000/v1/models \
-  -H "Authorization: Bearer YOUR_API_KEY"
+  -H "Authorization: Bearer $HERMES_API_KEY"
 ```
 
-**Note**: Make sure OpenWebUI API Base URL is `https://api.yourdomain.com/v1` (with `/v1` prefix), not `https://api.yourdomain.com/v1/models`.
+### 502 Bad Gateway
 
-### Issue: 502 Bad Gateway
+nginx cannot reach the relay: the container is down, or the port in `proxy_pass` is wrong.
 
-**Causes:**
-- Hermes Relay API not running
-- Wrong port in nginx configuration
-- Firewall blocking connection
-
-**Solutions:**
 ```bash
 # Check if API is running
 sudo docker ps | grep hermes-api
@@ -363,14 +307,10 @@ sudo tail -f /var/log/nginx/hermes-relay-error.log
 curl http://127.0.0.1:4000/health
 ```
 
-### Issue: SSL Certificate Errors
+### Certificate errors
 
-**Causes:**
-- Certificate not properly installed
-- Wrong certificate paths in nginx config
-- Certificate expired
+The certificate must sit at the paths nginx expects and must not have expired.
 
-**Solutions:**
 ```bash
 # Verify certificate
 sudo openssl x509 -in /etc/ssl/certs/cloudflare-origin.crt -text -noout
@@ -379,138 +319,58 @@ sudo openssl x509 -in /etc/ssl/certs/cloudflare-origin.crt -text -noout
 sudo nginx -t
 ```
 
-### Issue: Timeout Errors
+### Timeouts
 
-**Causes:**
-- Model startup takes too long (first request - see Known Issues section below)
-- Inference takes longer than timeout
+A timeout on the first request to a model usually means the model was still loading. nginx waits 600 seconds and the relay waits `ENGINE_STARTUP_TIMEOUT` (300 seconds by default) for vLLM, but the Cloudflare proxy gives up after 125 seconds. There is no preloading. To load a model before using OpenWebUI, send it one request with `curl` and wait for the answer.
 
-**Solutions:**
-- Increase nginx timeouts (already configured in Step 2.1)
-- Increase `ENGINE_STARTUP_TIMEOUT` in Hermes Relay `.env`
-- Consider pre-warming models (future feature)
+### OpenWebUI cannot connect
 
-### Issue: OpenWebUI Can't Connect
+- The URL must end with `/v1`.
+- The key must match `HERMES_API_KEY` or a key created with the CLI.
+- CORS only matters when a browser calls the relay directly. The relay allows every origin unless `API_CORS_ORIGINS` says otherwise.
 
-**Causes:**
-- Wrong API Base URL
-- API key incorrect
-- CORS issues
-
-**Solutions:**
-- Verify API Base URL format: `https://api.yourdomain.com/v1` (note the `/v1`)
-- Check API key matches `HERMES_API_KEY` in `.env`
-- Verify CORS settings in Hermes Relay (should allow all origins by default)
-
-## Step 9: Available Models
-
-After configuration, OpenWebUI can use these models:
-
-- **ministral-3-8b**: Ministral-3-8B-Instruct-2512 (FP8)
-- **rnj-1-instruct**: RnJ-1-Instruct-FP8
-
-To use a specific model in OpenWebUI, specify it in the model field when creating a chat or in the connection settings.
-
-## Step 10: Monitoring
-
-### 10.1 Check nginx Logs
+## Step 8: Monitoring
 
 ```bash
-# Access logs
+# nginx access and error logs
 sudo tail -f /var/log/nginx/hermes-relay-access.log
-
-# Error logs
 sudo tail -f /var/log/nginx/hermes-relay-error.log
-```
 
-### 10.2 Check Hermes Relay Logs
-
-```bash
-# API logs
+# Hermes-Relay logs
 sudo docker logs hermes-api -f
 
-# Filter for specific requests
+# Filter for chat requests
 sudo docker logs hermes-api | grep "chat/completions"
-```
 
-### 10.3 Monitor GPU Usage
-
-```bash
 # Watch GPU usage
 watch -n 1 nvidia-smi
 ```
 
-## Additional Configuration
+## Serving under a path
 
-### Custom Domain Path (Optional)
-
-If you want to serve Hermes Relay at a path (e.g., `https://yourdomain.com/api`):
+To serve the relay under a path such as `/api` on your main domain, strip that prefix before passing the request on. The trailing slashes do that: nginx replaces `/api/` with `/`.
 
 ```nginx
-location /api {
-    proxy_pass http://127.0.0.1:4000;
+location /api/ {
+    proxy_pass http://127.0.0.1:4000/;
     # ... rest of proxy configuration
 }
 ```
 
-Then configure OpenWebUI with: `https://yourdomain.com/api/v1`
+The OpenWebUI URL then becomes:
 
-### Multiple Models in OpenWebUI
+```text
+https://example.com/api/v1
+```
 
-You can create separate connections in OpenWebUI for each model:
+## Known issues
 
-1. **Connection 1**: `ministral-3-8b`
-   - API Base URL: `https://api.yourdomain.com/v1`
-   - Model: `ministral-3-8b`
+### First answer after a model load not shown
 
-2. **Connection 2**: `rnj-1-instruct`
-   - API Base URL: `https://api.yourdomain.com/v1`
-   - Model: `rnj-1-instruct`
+The first request that loads a model, at startup or after a switch, never shows its answer in OpenWebUI. Loading takes 2–5 minutes (weights into GPU memory, KV cache, compilation), and the relay sends nothing, streamed or not, until the model is ready. A timeout on the OpenWebUI side is the likely cause, not confirmed. Behind the Cloudflare proxy, the 125-second limit described in step 3 also applies.
 
-This allows you to easily switch between models in OpenWebUI.
+The request still completes on the server, and later requests display normally.
 
-## Summary
+### Slow model switches
 
-After completing these steps:
-
-1. ✅ Hermes Relay API is accessible via `https://api.yourdomain.com`
-2. ✅ nginx handles SSL termination and reverse proxying
-3. ✅ Cloudflare provides DNS, DDoS protection, and CDN
-4. ✅ OpenWebUI can connect and use both models
-5. ✅ All traffic is encrypted end-to-end
-
-Your setup is now production-ready for external access!
-
-## Known Issues & Limitations
-
-### First Request Not Displayed in OpenWebUI
-
-**Issue**: The first request (when changing model or just loading vLLM) is never displayed in OpenWebUI.
-
-**Cause**: 
-- Model loading takes 2-5 minutes (loading model into GPU memory, initializing KV cache)
-- OpenWebUI may timeout before the response starts streaming
-- The streaming response doesn't begin until the model is fully loaded
-
-**Workaround**: 
-- Wait for the first request to complete (even if not visible in UI)
-- Subsequent requests will work normally and display correctly in real-time
-- Consider pre-loading models before switching (future enhancement)
-
-**Status**: Under investigation - this is a known limitation of the current MVP implementation.
-
-### Model Switching Performance
-
-**Issue**: Switching between models (e.g., Ministral to RnJ) takes 5+ minutes.
-
-**Cause**: 
-- Current model must be fully unloaded
-- New model must be loaded into GPU memory
-- KV cache initialization and model compilation
-
-**Status**: Known limitation - optimization planned for future versions.
-
-**Workaround**: 
-- Plan model usage to minimize switches
-- Use external models during model switching time (future enhancement: pre-loading)
-
+Switching between the two models took more than 5 minutes in my tests. The relay stops the running vLLM process, and the new one loads its weights, allocates its KV cache and compiles. Nothing is preloaded, so group your work by model to avoid switches.

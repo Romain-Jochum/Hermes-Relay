@@ -1,42 +1,28 @@
-# CLI Layer
+# CLI
 
-This folder contains command-line utilities for admin tasks and system management.
+`main.py` is a Typer app for admin tasks on API keys and presets, plus two health checks. Run it with `uv run app/cli/main.py <command>`, and add `--help` to see a command's options.
 
-## Responsibilities
+## Commands
 
-- **Admin Operations**: API key management, preset management, health checks
-- **System Diagnostics**: Database health checks, engine status
-- **Development Tools**: Utilities for testing and debugging
+| Command | Behavior |
+|---|---|
+| `health-check [--api-url <url>]` | Calls `/health` on the running API (localhost port 4000 by default) and prints the status and the database state. |
+| `db-health` | Runs `SELECT 1` against PostgreSQL. |
+| `create-api-key <name>` | Generates a random key with the `sk-` prefix, stores its SHA-256 hash and prints the key once. It cannot be shown again. |
+| `list-api-keys` | Lists active keys with their name, the start of their ID and their creation date. |
+| `create-preset <name> --model-name <model> [--parameters-json <json>] [--description <text>]` | Stores a named set of parameters for a model. |
+| `list-presets [--model-name <model>]` | Lists presets, for one model or for all. |
+| `list-engines` | Not implemented. It only prints a placeholder message. |
 
-## Structure
+Presets are stored but have no effect on requests: the chat route lets the request's `temperature` and `max_tokens` override them (see `app/api/routes_chat.py`).
 
-- `main.py` - Typer-based CLI application with all commands
+There is no command to revoke a key. To disable one, set `is_active` to false in the `api_keys` table.
 
-## Available Commands
+## How it works
 
-### Health & Status
-- `health-check` - Check API server health endpoint
-- `db-health` - Check database connectivity
+Each database command opens its own async session and runs it with `asyncio.run()`. Only `health-check` needs the API server. The other commands talk to PostgreSQL directly, with the `DATABASE_URL` read by `app/config.py`, so they work while the API is down. A failed command prints the error to stderr and exits with status 1.
 
-### API Key Management
-- `create-api-key <name>` - Create a new API key
-- `list-api-keys` - List all active API keys
-
-### Preset Management
-- `create-preset <name> --model-name <model> --parameters-json <json>` - Create a model preset
-- `list-presets [--model-name <model>]` - List presets (optionally filtered by model)
-
-### Engine Management (Future)
-- `list-engines` - List registered engines (placeholder for Phase 1)
-
-## How It Works
-
-1. **Typer Integration**: Uses Typer for type-safe CLI with automatic help generation
-2. **Async Operations**: All database operations are async and run via `asyncio.run()`
-3. **Error Handling**: Commands exit with appropriate status codes on failure
-4. **User-Friendly**: Clear success/failure messages with emoji indicators
-
-## Usage Examples
+## Examples
 
 ```bash
 # Check API health
@@ -53,18 +39,3 @@ uv run app/cli/main.py create-preset "default-chat" \
 # List presets
 uv run app/cli/main.py list-presets
 ```
-
-## Integration
-
-- Uses `app/persistence/` for all database operations
-- Reads configuration from `app/config.py`
-- Can call `app/api/` endpoints for health checks
-- Independent of the main API server (can run while server is down)
-
-## Design Principles
-
-- **Self-Contained**: CLI can run independently of the API server
-- **Type-Safe**: Typer provides type checking and validation
-- **Clear Output**: User-friendly messages with visual indicators
-- **Error Handling**: Graceful failures with helpful error messages
-

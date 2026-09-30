@@ -1,44 +1,33 @@
-# Engines Layer
+# Engines
 
-This folder contains the model engine implementations and GPU management logic.
+This folder starts and stops vLLM and makes sure only one model occupies the GPU at a time.
 
-## Responsibilities
+## Files
 
-- **Engine Abstraction**: Base classes for different engine types (chat, image, etc.)
-- **GPU Management**: GPU Slot Manager ensures only one GPU-heavy engine runs at a time
-- **Engine Lifecycle**: Start, stop, and health check management for model engines
-- **Model Integration**: Specific implementations for llama.cpp, vLLM-Omni, and future engines
+- `base.py` defines the abstract classes `Engine` (start, stop, health check) and `ChatEngine`, which adds `generate` and `generate_stream`.
+- `vllm.py` holds `VLLMEngine`, the only implementation. It runs `vllm serve` as a subprocess and relays chat requests to it over HTTP.
+- `manager.py` holds `EngineRegistry`, which maps engine IDs to engines, and `GPUSlotManager`, which enforces the one-active-engine rule.
 
-## Structure
+There is no image engine.
 
-Phase 1 (Chat Engine Integration) - Implemented:
-- `base.py` - Abstract base classes (`Engine`, `ChatEngine`)
-- `vllm.py` - `VLLMEngine` implementation for chat models (supports Ministral, RnJ, and other vLLM-compatible models)
-- `manager.py` - `EngineRegistry` and `GPUSlotManager` for GPU slot management
+## How it works
 
-Future (Phase 2+):
-- `ImageEngine` base class (to be added in `base.py`)
-- Image generation engine implementations
+At startup, `app/main.py` creates one `VLLMEngine` per chat model in the registry of `app/config.py`. Each engine gets its own port, `ENGINE_VLLM_BASE_PORT` (8000) plus the model's offset, unless `ENGINE_VLLM_PORT_<MODEL>` sets one. No vLLM process runs at that point.
 
-## Design Philosophy
+When a chat request arrives, `app/api/routes_chat.py` calls `GPUSlotManager.ensure_active()`. Under an `asyncio` lock, the manager:
 
-**Extensibility First**: The engine architecture is designed for easy extension. Adding new models (vLLM, llama.cpp, or custom engines) requires only implementing the base classes — routing logic remains unchanged.
+1. returns the engine at once if it is already active and its process is alive,
+2. otherwise stops the active engine (SIGTERM, then SIGKILL after 10 seconds),
+3. starts the requested engine and polls its `/v1/models`, then `/health`, every 2 seconds until one answers or `ENGINE_STARTUP_TIMEOUT` (300 seconds by default) runs out.
 
-**Performance Priority**: Engine switching is optimized for minimal latency. The GPU Slot Manager ensures fast stop/start operations with pre-validation.
+On a timeout, the engine logs the last 20 lines of vLLM's output and terminates the process. The manager records each start and stop in the `engine_events` table, and each failure as an `error` event.
 
-## How It Works
+`VLLMEngine` launches `vllm serve <model_path>` with the format options set on the model's registry entry, plus `--max-model-len` and `--gpu-memory-utilization` from `ENGINE_VLLM_MAX_MODEL_LEN` and `ENGINE_VLLM_GPU_MEMORY_UTILIZATION`. It forwards requests to vLLM's `/v1/chat/completions` and replaces the `model` field of each answer or stream chunk with the name the client asked for.
 
-1. **Engine Registration**: Engines are registered in the `EngineRegistry` during application startup (from model registry in config)
-2. **GPU Slot Management**: When a chat completion request arrives:
-   - GPU Slot Manager checks if the required engine is active
-   - If a different engine is active, it stops the old one
-   - Starts the requested engine and waits for health check
-3. **Request Forwarding**: API routes forward requests to the active engine's local HTTP endpoint (vLLM server)
-4. **Response Normalization**: Engine responses are normalized to OpenAI-compatible format
+## Adding a model
 
-## Integration
+A model that vLLM can serve only needs a new `EngineSpec` entry in `app/config.py`. A new kind of engine needs a subclass of `ChatEngine` or `Engine`, and a change in `app/main.py`, which only creates `VLLMEngine` instances for entries whose `engine_type` is `chat`.
 
-- Called by `app/api/routes.py` when handling chat/image requests
-- Uses `app/persistence/` for logging engine events
-- Reads configuration from `app/config.py` for model paths and timeouts
+## Model switches
 
+Switching models stops one vLLM process and starts another, which takes several minutes. See [Known limitations in the main README](../../README.md#known-limitations).

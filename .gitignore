@@ -31,8 +31,8 @@ htmlcov/
 .env.local
 .env.*.local
 
-# Models directory (large files)
-models/
+# Models directory (large files) - root only, so app/models/ stays tracked
+/models/
 *.gguf
 *.safetensors
 *.bin
@@ -53,5 +53,16 @@ logs/
 .DS_Store
 Thumbs.db
 
-# UV
-uv.lock
+# UV (uv.lock is versioned: the Dockerfile runs `uv sync --frozen`)
+
+# AI assistant / editor local files
+.cursor/
+.claude/
+CLAUDE.md
+AGENTS.md
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Node (tooling)
+node_modules/

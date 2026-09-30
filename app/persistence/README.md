@@ -1,70 +1,32 @@
-# Persistence Layer
+# Persistence
 
-This folder contains the database layer for PostgreSQL, including SQLAlchemy models and repository functions.
+This folder is the PostgreSQL layer, built on async SQLAlchemy. The database holds the four tables below and stores no prompts or completions.
 
-## Responsibilities
+## Files
 
-- **Database Connection**: SQLAlchemy async engine and session management
-- **Data Models**: SQLAlchemy ORM models for database tables
-- **Repository Pattern**: Data access functions for CRUD operations
-- **Connection Pooling**: Efficient database connection management
+- `db.py` creates the async engine and the session factory, and defines `get_db_session`, `init_db` and `check_db_health`.
+- `models.py` defines the ORM models.
+- `repositories.py` holds one repository class per model, such as `APIKeyRepository`, with static async methods.
 
-## Structure
+## Tables
 
-- `db.py` - Database engine, session factory, and connection management
-- `models.py` - SQLAlchemy ORM models (APIKey, ModelPreset, EngineEvent, SystemMetric)
-- `repositories.py` - Repository classes for database operations
+| Model | Table | Columns | Written by |
+|---|---|---|---|
+| `APIKey` | `api_keys` | `id`, `key_hash` (SHA-256 of the key), `name`, `is_active`, `created_at`, `updated_at` | CLI `create-api-key` |
+| `ModelPreset` | `model_presets` | `id`, `name`, `model_name`, `parameters` (JSON), `description`, `created_at`, `updated_at` | CLI `create-preset` |
+| `EngineEvent` | `engine_events` | `id`, `engine_id`, `event_type` (`start`, `stop` or `error`), `message`, `event_metadata`, `created_at` | `app/engines/manager.py` |
+| `SystemMetric` | `system_metrics` | `id`, `metric_name`, `model_name`, `value`, `timestamp` | `app/api/routes_chat.py`, for non-streamed requests only |
 
-## Database Models
+Each `system_metrics` row is one value from one request, not an aggregate. The chat route reads presets, but their values have no effect (see [the API README](../api/README.md)).
 
-### APIKey
-- Stores API keys for authentication (hashed using SHA-256)
-- Fields: `id`, `key_hash`, `name`, `is_active`, `created_at`, `updated_at`
+## Sessions and schema
 
-### ModelPreset
-- Parameter templates for model configurations
-- Fields: `id`, `name`, `model_name`, `parameters` (JSON), `description`, timestamps
+`init_db` runs `Base.metadata.create_all` at startup, which creates missing tables. There are no migrations, so in development a changed model needs a fresh database.
 
-### EngineEvent
-- Engine lifecycle events for monitoring and debugging
-- Fields: `id`, `engine_id`, `event_type`, `message`, `event_metadata`, `created_at`
+The connection pool follows `DATABASE_POOL_SIZE` (10), `DATABASE_MAX_OVERFLOW` (20) and `DATABASE_POOL_TIMEOUT` (30 seconds). A database URL that contains `test` switches to `NullPool`.
 
-### SystemMetric
-- Aggregated system metrics for admin dashboard
-- Fields: `id`, `metric_name`, `model_name`, `value`, `timestamp`
+The API gets one session per request through `get_db` in `app/api/deps.py`. That session commits if the request succeeds, rolls back if it raises, and is closed at the end. The CLI and the engine manager open their own sessions.
 
-## How It Works
+## When PostgreSQL is down
 
-1. **Connection Management**:
-   - Async SQLAlchemy engine with connection pooling
-   - Sessions are created per-request via FastAPI dependencies
-   - Automatic commit/rollback on success/failure
-
-2. **Repository Pattern**:
-   - Each entity has a repository class with static methods
-   - Methods handle database queries and return domain objects
-   - Separation of concerns: repositories handle DB, business logic stays in services
-
-3. **Session Lifecycle**:
-   - Sessions are created at request start
-   - Committed on success, rolled back on exception
-   - Closed automatically after request completes
-
-## Integration
-
-- Used by `app/api/deps.py` for database session injection
-- Called by `app/api/routes.py` for data operations
-- Used by `app/cli/main.py` for admin operations
-- Used by `app/engines/manager.py` for logging engine lifecycle events
-
-## Design Principles
-
-- **Async First**: All database operations are async for non-blocking I/O
-- **Connection Pooling**: Efficient reuse of database connections
-- **Error Handling**: Graceful degradation if database is unavailable
-- **Privacy Focused**: Only operational/admin data stored — no customer request payloads
-
-## Database Health
-
-The database connection is checked on startup and via the `/health` endpoint. The application can run in degraded mode if the database is unavailable (core routing logic doesn't require DB).
-
+The API still starts. It retries `init_db` five times, five seconds apart, then carries on without it. `/health` then reports `degraded`. The key check falls back to `HERMES_API_KEY` when the database lookup fails. A failed write of an engine event or a metric is logged and does not fail the request. `check_db_health` runs `SELECT 1` for `/health` and for the CLI's `db-health`.

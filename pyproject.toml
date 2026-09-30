@@ -1,7 +1,7 @@
 [project]
 name = "hermes-relay"
 version = "0.1.0"
-description = "AI Engine Router - Unified OpenAI-style API for LLM and image generation models"
+description = "Relay in front of vLLM: OpenAI-style chat API, one model loaded at a time on a single GPU"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

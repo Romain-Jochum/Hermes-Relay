@@ -117,7 +117,7 @@ async def lifespan(app: FastAPI):
 # Create FastAPI app
 app = FastAPI(
     title="Hermes Relay",
-    description="AI Engine Router - Unified OpenAI-style API for LLM and image generation models",
+    description="Relay in front of vLLM: OpenAI-style chat API, one model loaded at a time on a single GPU",
     version="0.1.0",
     lifespan=lifespan,
 )
